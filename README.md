@@ -68,6 +68,12 @@ keys your device has:
 
 Tiles are color-coded green/amber/red based on configurable thresholds.
 
+If the Proxmox API stops answering (expired token, `pveproxy` down, network
+blip), the Host, Guests and Network pages keep their last values for a few
+polls, then switch to a red `no data` tile saying how long ago the data is
+from (`3 × refresh_seconds`, at least 30 s). They never show old numbers as
+if they were live, or a half-empty guest list because one API call failed.
+
 <img width="4032" height="3024" alt="IMG_4697" src="https://github.com/user-attachments/assets/4556121c-1172-4a9f-9b8a-7486e391ffb7" />
 
 
@@ -186,7 +192,15 @@ class Page:
 To add a page, subclass `Page`, implement `tiles()` using whatever's on
 `state` (or add a new field to `State` populated by your own poller), and
 add it to `Agent.compute_pages()`. `render_tile()` / `render_nav()` are
-generic helpers already used by the built-in pages.
+generic helpers already used by the built-in pages, and `stale_age()` /
+`no_data_tile()` handle data that has stopped updating.
+
+The tests run offline, with no Stream Deck or Proxmox needed:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
 ## Troubleshooting
 
@@ -202,7 +216,10 @@ generic helpers already used by the built-in pages.
   exceptions — usually a bad `config.yaml` (missing field, bad token).
 - **All tiles show `no data` / health checks all `DOWN`**: the container
   can't reach the Proxmox API or your services — check its network config
-  and that `proxmox.host`/`node` are correct.
+  and that `proxmox.host`/`node` are correct. `no data · 10m ago` means it
+  was working and stopped: look for `proxmox API call ... failed` in
+  `journalctl -u streamdeck-agent` (an expired or revoked API token shows
+  up as a 401).
 - **Permission denied opening the device**: the udev rule didn't apply, or
   you're on a kernel/udev combo that resets permissions on replug — check
   `ls -la /dev/bus/usb/.../...` on the host after replugging.
