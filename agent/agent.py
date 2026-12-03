@@ -90,9 +90,17 @@ class ProxmoxClient:
         return self._get(f"/nodes/{self.node}/status")
 
     def guests(self):
+        """All LXCs and VMs, or None if either list couldn't be fetched.
+
+        A partial list would make every container (or every VM) silently
+        vanish from the deck, so it's all or nothing.
+        """
         out = []
         for endpoint, kind in ((f"/nodes/{self.node}/lxc", "LXC"), (f"/nodes/{self.node}/qemu", "VM")):
-            for g in self._get(endpoint) or []:
+            items = self._get(endpoint)
+            if items is None:
+                return None
+            for g in items:
                 g["kind"] = kind
                 out.append(g)
         out.sort(key=lambda g: g["vmid"])
@@ -106,6 +114,7 @@ class State:
         self.host_status = None
         self.host_status_ts = 0.0
         self.guests = []
+        self.guests_ts = 0.0
         self.net_rate = {"in_bps": 0, "out_bps": 0, "top": []}
         self.health = {h["name"]: None for h in cfg.get("health_checks", [])}
         self.speedtest = {"status": "idle"}
@@ -115,6 +124,15 @@ class State:
         status = px.node_status()
         guests = px.guests()
         now = time.time()
+
+        if guests is None:
+            # keep the last good guest list and counters; the pages show it as
+            # stale once it's old enough (see stale_age)
+            with self.lock:
+                if status:
+                    self.host_status = status
+                    self.host_status_ts = now
+            return
 
         total_in = total_out = 0.0
         deltas = []
@@ -139,6 +157,7 @@ class State:
                 self.host_status = status
                 self.host_status_ts = now
             self.guests = guests
+            self.guests_ts = now
             self.net_rate = {"in_bps": total_in, "out_bps": total_out, "top": deltas[:4]}
             self._prev_net = cur
 
@@ -290,6 +309,20 @@ def fit_or_scroll(draw, f, text, max_width, step_seconds=SCROLL_TICK_SECONDS, pa
     return window_from(start)
 
 
+def stale_age(state, ts):
+    """Seconds since *ts* if that data is too old to show, else None.
+
+    A few missed polls are tolerated so one blip doesn't flash red.
+    """
+    age = time.time() - ts
+    return age if age > max(3 * state.cfg.get("refresh_seconds", 5), 30) else None
+
+
+def no_data_tile(size, title, age=None):
+    subtitle = f"{human_uptime(age)} ago" if age is not None else ""
+    return render_tile(size, title, "no data", subtitle, bg=COLOR_BAD)
+
+
 class Page:
     name = "page"
 
@@ -308,14 +341,12 @@ class HostPage(Page):
     def tiles(self, state, size, pct_color):
         with state.lock:
             s = state.host_status
-            age = time.time() - state.host_status_ts
+            ts = state.host_status_ts
         if not s:
-            return [render_tile(size, "HOST", "no data", bg=COLOR_BAD)]
-        # don't keep showing the last good numbers once the API stops answering;
-        # a few missed polls are tolerated so one blip doesn't flash red
-        stale_after = max(3 * state.cfg.get("refresh_seconds", 5), 30)
-        if age > stale_after:
-            return [render_tile(size, "HOST", "no data", f"{human_uptime(age)} ago", bg=COLOR_BAD)]
+            return [no_data_tile(size, "HOST")]
+        # don't keep showing the last good numbers once the API stops answering
+        if (age := stale_age(state, ts)) is not None:
+            return [no_data_tile(size, "HOST", age)]
         mem = s["memory"]
         mem_pct = 100 * mem["used"] / mem["total"]
         rootfs = s["rootfs"]
@@ -342,6 +373,13 @@ class GuestsPage(Page):
     def tiles(self, state, size, pct_color):
         with state.lock:
             guests = list(state.guests)
+            ts = state.guests_ts
+        if not ts:
+            return [no_data_tile(size, "GUESTS")]
+        if (age := stale_age(state, ts)) is not None:
+            return [no_data_tile(size, "GUESTS", age)]
+        if not guests:
+            return [render_tile(size, "GUESTS", "none", "on this node")]
         page_size = getattr(self, "page_size", 6)
         chunk = guests[self.offset:self.offset + page_size]
         tiles = []
@@ -362,6 +400,11 @@ class NetworkPage(Page):
     def tiles(self, state, size, pct_color):
         with state.lock:
             net = dict(state.net_rate)
+            ts = state.guests_ts  # throughput comes from the guest counters
+        if not ts:
+            return [no_data_tile(size, "NETWORK")]
+        if (age := stale_age(state, ts)) is not None:
+            return [no_data_tile(size, "NETWORK", age)]
         in_num, in_unit = human_bytes_rate_parts(net["in_bps"])
         out_num, out_unit = human_bytes_rate_parts(net["out_bps"])
         tiles = [

@@ -1,0 +1,7 @@
+# For running the offline tests (pytest) on a dev machine; the agent's own
+# dependencies are installed by scripts/02-deploy-agent.sh.
+streamdeck
+pillow
+requests
+pyyaml
+pytest
