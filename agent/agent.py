@@ -106,6 +106,37 @@ class ProxmoxClient:
         out.sort(key=lambda g: g["vmid"])
         return out
 
+    def storage(self):
+        """Storage pools on the node (local disks, ZFS, NFS/SMB shares, PBS...), or None."""
+        return self._get(f"/nodes/{self.node}/storage")
+
+
+def storage_pools(items, only=None):
+    """Enabled pools worth a tile, fullest first. Offline ones sort to the very front.
+
+    *only* (from the storage_pools config option) limits it to those names, in
+    any order.
+    """
+    pools = []
+    for s in items or []:
+        if not s.get("enabled", 1):
+            continue
+        if only and s.get("storage") not in only:
+            continue
+        total = s.get("total") or 0
+        active = bool(s.get("active", 1))
+        if active and total <= 0:
+            continue  # nothing to show a percentage of
+        used = s.get("used") or 0
+        pools.append({
+            "name": s.get("storage", "?"),
+            "active": active,
+            "pct": 100 * used / total if total else 0.0,
+            "avail": s.get("avail", max(total - used, 0)),
+        })
+    pools.sort(key=lambda p: (p["active"], -p["pct"], p["name"]))
+    return pools
+
 
 class State:
     def __init__(self, cfg):
@@ -115,6 +146,8 @@ class State:
         self.host_status_ts = 0.0
         self.guests = []
         self.guests_ts = 0.0
+        self.storage = []
+        self.storage_ts = 0.0
         self.net_rate = {"in_bps": 0, "out_bps": 0, "top": []}
         self.health = {h["name"]: None for h in cfg.get("health_checks", [])}
         self.speedtest = {"status": "idle"}
@@ -161,6 +194,15 @@ class State:
             self.net_rate = {"in_bps": total_in, "out_bps": total_out, "top": deltas[:4]}
             self._prev_net = cur
 
+    def update_storage(self, px: ProxmoxClient):
+        items = px.storage()
+        if items is None:
+            return  # keep the last good list; StoragePage shows it as stale when old
+        pools = storage_pools(items, self.cfg.get("storage_pools") or None)
+        with self.lock:
+            self.storage = pools
+            self.storage_ts = time.time()
+
     def update_health(self):
         checks = self.cfg.get("health_checks", [])
         timeout = self.cfg.get("health_check_timeout_seconds", 3)
@@ -190,6 +232,15 @@ def human_bytes_rate_parts(bps):
 def human_bytes_rate(bps):
     num, unit = human_bytes_rate_parts(bps)
     return f"{num} {unit}"
+
+
+def human_bytes(n):
+    """1024-based size, e.g. 1.2T, 340G, 12M."""
+    n = float(n or 0)
+    for unit in ("B", "K", "M", "G", "T"):
+        if n < 1024 or unit == "T":
+            return f"{n:.0f}{unit}" if unit == "B" or n >= 100 else f"{n:.1f}{unit}"
+        n /= 1024
 
 
 def human_uptime(seconds):
@@ -394,6 +445,32 @@ class GuestsPage(Page):
         return tiles
 
 
+class StoragePage(Page):
+    def __init__(self, offset):
+        self.offset = offset
+        self.name = "Storage"
+
+    def tiles(self, state, size, pct_color):
+        with state.lock:
+            pools = list(state.storage)
+            ts = state.storage_ts
+        if not ts:
+            return [no_data_tile(size, "STORAGE")]
+        if (age := stale_age(state, ts)) is not None:
+            return [no_data_tile(size, "STORAGE", age)]
+        if not pools:
+            return [render_tile(size, "STORAGE", "none", "no pools to show")]
+        page_size = getattr(self, "page_size", 6)
+        tiles = []
+        for p in pools[self.offset:self.offset + page_size]:
+            if not p["active"]:
+                tiles.append(render_tile(size, p["name"], "DOWN", "offline", bg=COLOR_BAD))
+            else:
+                tiles.append(render_tile(size, p["name"], f"{p['pct']:.0f}%",
+                                         f"{human_bytes(p['avail'])} free", bg=pct_color(p["pct"])))
+        return tiles
+
+
 class NetworkPage(Page):
     name = "Network"
 
@@ -511,8 +588,14 @@ class Agent:
     def compute_pages(self, page_size):
         with self.state.lock:
             guest_count = len(self.state.guests) or 1
+            storage_count = len(self.state.storage) or 1
         check_count = len(self.cfg.get("health_checks", [])) or 1
         pages = [HostPage()]
+        if self.cfg.get("enable_storage", True):
+            for offset in range(0, storage_count, page_size):
+                p = StoragePage(offset)
+                p.page_size = page_size
+                pages.append(p)
         for offset in range(0, guest_count, page_size):
             p = GuestsPage(offset)
             p.page_size = page_size
@@ -532,6 +615,8 @@ class Agent:
         health_interval = self.cfg.get("health_check_interval_seconds", 20)
         while not self.stop_event.is_set():
             self.state.update_host_and_guests(self.px)
+            if self.cfg.get("enable_storage", True):
+                self.state.update_storage(self.px)
             if time.time() - last_health > health_interval:
                 self.state.update_health()
                 last_health = time.time()
@@ -655,7 +740,7 @@ class Agent:
                     page = self.draw_page(deck)
                     # tick faster on pages that can show scrolling names so the
                     # crawl is fluid; a plain 3s tick elsewhere keeps CPU/USB idle
-                    has_scroll = isinstance(page, (GuestsPage, HealthPage, NetworkPage, SpeedtestPage))
+                    has_scroll = isinstance(page, (GuestsPage, StoragePage, HealthPage, NetworkPage, SpeedtestPage))
                     self.redraw_event.wait(timeout=SCROLL_TICK_SECONDS if has_scroll else 3)
                     self.redraw_event.clear()
             except Exception as e:

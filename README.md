@@ -61,6 +61,7 @@ keys your device has:
 | Page | Contents |
 |---|---|
 | Host | CPU %, RAM %, disk %, swap %, load average, uptime |
+| Storage | every storage pool (local, LVM, ZFS, NFS/SMB, PBS...): % used and space free, fullest first; a share that has dropped offline shows red `DOWN` |
 | Guests | every LXC/VM on the node: running/stopped, CPU % |
 | Network | total in/out throughput across all guests, top talkers |
 | Speedtest | press any key on this page to run a real internet speed test (download/upload/ping) from the agent's container, which shares the host's uplink |
@@ -127,7 +128,7 @@ pct exec 110 -- journalctl -u streamdeck-agent -f
 ```
 
 The Stream Deck should light up with the Host page within a few seconds.
-Page through Guests → Network → Health with next/prev - the bottom-right
+Page through Storage → Guests → Network → Health with next/prev - the bottom-right
 and bottom-left grid keys on most models, or the dedicated tactile buttons
 below the screen on a Neo.
 
@@ -169,8 +170,10 @@ want to fold this into existing infra-as-code instead:
 | `brightness` | Stream Deck backlight, 0-100 |
 | `idle_dim_seconds` | Dim the backlight after this many seconds of no key presses (`0` disables dimming). Any key press wakes it instantly. Mainly about avoiding a static image burned in 24/7 rather than real power savings — these devices only draw ~1-2W regardless. |
 | `idle_brightness` | Backlight level while idle (used only if `idle_dim_seconds` > 0) |
-| `thresholds.warn` / `bad` | Usage % at which a tile turns amber / red |
+| `thresholds.warn` / `bad` | Usage % at which a tile turns amber / red (host and storage tiles) |
 | `enable_speedtest` | Whether to show the Speedtest page (it uses real bandwidth each time it runs) |
+| `enable_storage` | Whether to show the Storage page (default `true`) |
+| `storage_pools` | Optional list of pool names to show, e.g. `[local-lvm, tank]`; default is every enabled pool |
 | `health_check_interval_seconds` | How often health checks run (kept separate from `refresh_seconds` since HTTP checks are slower) |
 | `health_check_timeout_seconds` | Per-request timeout for each health check |
 | `health_checks` | List of `{name, url}` — add or remove as many as you like |

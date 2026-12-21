@@ -41,7 +41,14 @@ idle_brightness: 0
 # set to false if you'd rather not have that one tap away.
 enable_speedtest: true
 
-# Optional: CPU/RAM/disk usage percentages at which a tile turns amber/red.
+# Adds a Storage page: one tile per storage pool with % used and space free,
+# fullest first, coloured by the thresholds below. An enabled pool that has
+# gone offline (e.g. an NFS share that dropped) shows as a red DOWN tile.
+enable_storage: true
+# Only show these pools (names as in Datacenter > Storage). Leave empty for all.
+storage_pools: []
+
+# Optional: CPU/RAM/disk/storage usage percentages at which a tile turns amber/red.
 thresholds:
   warn: 75
   bad: 90

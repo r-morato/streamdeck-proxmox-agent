@@ -7,6 +7,8 @@ import pytest
 
 import agent as A
 
+GIB, TIB = 1024**3, 1024**4
+
 HOST = {"memory": {"used": 1024**3, "total": 4 * 1024**3}, "rootfs": {"used": 1, "total": 4},
         "cpu": 0.1, "uptime": 3600, "loadavg": ["0.10", "0.20", "0.30"]}
 
@@ -41,9 +43,18 @@ class FakeProxmox:
     """Stands in for ProxmoxClient: answers from dicts, or fails like _get does."""
 
     def __init__(self):
-        self.up = {"status": True, "lxc": True, "qemu": True}
+        self.up = {"status": True, "lxc": True, "qemu": True, "storage": True}
         self.lxc = [{"vmid": 101, "name": "pihole", "status": "running", "cpu": 0.05, "netin": 0, "netout": 0}]
         self.qemu = [{"vmid": 200, "name": "win11", "status": "stopped", "netin": 0, "netout": 0}]
+        # shaped like GET /nodes/{node}/storage
+        self.pools = [
+            {"storage": "local", "type": "dir", "enabled": 1, "active": 1,
+             "total": 100 * GIB, "used": 40 * GIB, "avail": 60 * GIB},
+            {"storage": "tank", "type": "zfspool", "enabled": 1, "active": 1,
+             "total": 4 * TIB, "used": int(3.7 * TIB), "avail": int(0.3 * TIB)},
+            {"storage": "nas-backups", "type": "nfs", "enabled": 1, "active": 0},
+            {"storage": "old-usb", "type": "dir", "enabled": 0, "active": 0},
+        ]
 
     def node_status(self):
         return HOST if self.up["status"] else None
@@ -52,9 +63,10 @@ class FakeProxmox:
         kind = path.rsplit("/", 1)[-1]
         if not self.up[kind]:
             return None
-        return [dict(g) for g in getattr(self, kind)]
+        return [dict(g) for g in getattr(self, {"storage": "pools"}.get(kind, kind))]
 
     guests = A.ProxmoxClient.guests  # the real all-or-nothing logic
+    storage = A.ProxmoxClient.storage
     node = "pve"
 
 
@@ -171,4 +183,67 @@ def test_guest_pages_follow_guest_count(clock):
     agent.state = state()
     agent.state.guests = [{"vmid": i} for i in range(13)]
     names = [p.name for p in agent.compute_pages(page_size=6)]
-    assert names == ["Host", "Guests", "Guests", "Guests", "Network", "Health"]
+    assert names == ["Host", "Storage", "Guests", "Guests", "Guests", "Network", "Health"]
+    agent.cfg["enable_storage"] = False
+    assert "Storage" not in [p.name for p in agent.compute_pages(page_size=6)]
+
+
+# --- storage page ---------------------------------------------------------------
+
+def test_storage_offline_first_then_fullest(clock, tiles):
+    st, px = state(), FakeProxmox()
+    st.update_storage(px)
+    assert tiles(A.StoragePage(0), st) == [
+        ("nas-backups", "DOWN", "offline"),  # a share that dropped off is the loudest tile
+        ("tank", "92%", "307G free"),
+        ("local", "40%", "60.0G free"),
+    ]  # disabled pools are left out
+
+
+def test_storage_tile_colours_follow_thresholds(clock, monkeypatch):
+    seen = []
+    monkeypatch.setattr(A, "render_tile", lambda size, title, value, subtitle="", bg=None: seen.append((title, bg)))
+    st, px = state(), FakeProxmox()
+    st.update_storage(px)
+    A.StoragePage(0).tiles(st, (72, 72), A.make_pct_color({"warn": 75, "bad": 90}))
+    assert dict(seen) == {"nas-backups": A.COLOR_BAD, "tank": A.COLOR_BAD, "local": A.COLOR_OK}
+
+
+def test_storage_pools_option_limits_the_page(clock, tiles):
+    st, px = A.State({"refresh_seconds": 5, "storage_pools": ["local"]}), FakeProxmox()
+    st.update_storage(px)
+    assert [t[0] for t in tiles(A.StoragePage(0), st)] == ["local"]
+
+
+def test_storage_keeps_last_good_list_then_goes_stale(clock, tiles):
+    st, px = state(), FakeProxmox()
+    assert tiles(A.StoragePage(0), st) == [("STORAGE", "no data", "")]
+    st.update_storage(px)
+    px.up["storage"] = False
+    clock.now += 10
+    st.update_storage(px)
+    assert len(tiles(A.StoragePage(0), st)) == 3
+    clock.now += 600
+    st.update_storage(px)
+    assert tiles(A.StoragePage(0), st) == [("STORAGE", "no data", "10m ago")]
+
+
+def test_storage_with_nothing_to_show(clock, tiles):
+    st, px = state(), FakeProxmox()
+    px.pools = [{"storage": "cephfs", "enabled": 1, "active": 1, "total": 0}]
+    st.update_storage(px)
+    assert tiles(A.StoragePage(0), st) == [("STORAGE", "none", "no pools to show")]
+
+
+def test_storage_pages_follow_pool_count(clock):
+    agent = A.Agent.__new__(A.Agent)
+    agent.cfg = {"health_checks": [], "enable_speedtest": False}
+    agent.state = state()
+    agent.state.storage = [{"name": str(i)} for i in range(7)]
+    assert [p.name for p in agent.compute_pages(page_size=6)].count("Storage") == 2
+
+
+@pytest.mark.parametrize("n,want", [(0, "0B"), (512, "512B"), (1536, "1.5K"), (60 * GIB, "60.0G"),
+                                    (int(0.3 * TIB), "307G"), (3 * TIB, "3.0T")])
+def test_human_bytes(n, want):
+    assert A.human_bytes(n) == want
