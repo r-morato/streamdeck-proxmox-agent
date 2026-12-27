@@ -170,6 +170,9 @@ want to fold this into existing infra-as-code instead:
 | `brightness` | Stream Deck backlight, 0-100 |
 | `idle_dim_seconds` | Dim the backlight after this many seconds of no key presses (`0` disables dimming). Any key press wakes it instantly. Mainly about avoiding a static image burned in 24/7 rather than real power savings — these devices only draw ~1-2W regardless. |
 | `idle_brightness` | Backlight level while idle (used only if `idle_dim_seconds` > 0) |
+| `night.start` / `end` | Optional night window, 24h `"HH:MM"` in the container's local time; may wrap midnight (`"23:00"` to `"06:00"`). Inside it the `night` values below replace the idle settings, so you can keep the deck always on by day (`idle_dim_seconds: 0`) and dark at night |
+| `night.brightness` | Backlight level at night after `wake_seconds` without a key press (default `0`) |
+| `night.wake_seconds` | How long a key press keeps the deck at `brightness` at night (default `300`) |
 | `thresholds.warn` / `bad` | Usage % at which a tile turns amber / red (host and storage tiles) |
 | `enable_speedtest` | Whether to show the Speedtest page (it uses real bandwidth each time it runs) |
 | `enable_storage` | Whether to show the Storage page (default `true`) |

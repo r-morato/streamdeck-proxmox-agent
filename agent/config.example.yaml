@@ -35,6 +35,16 @@ brightness: 75
 idle_dim_seconds: 300
 idle_brightness: 0
 
+# Optional night window (24h "HH:MM", local time of the agent's container,
+# may wrap midnight). Inside it, the idle settings above are replaced by
+# these: the deck goes to `brightness` after `wake_seconds` without a key
+# press, and any key press wakes it as usual. Leave it out to disable.
+# night:
+#   start: "23:00"
+#   end: "06:00"
+#   brightness: 0
+#   wake_seconds: 300
+
 # Adds a Speedtest page: press any key on it to run a real internet
 # speed test (download/upload/ping) from the agent's container, which
 # shares the host's uplink. Uses real bandwidth each time it runs, so
