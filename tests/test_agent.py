@@ -247,3 +247,40 @@ def test_storage_pages_follow_pool_count(clock):
                                     (int(0.3 * TIB), "307G"), (3 * TIB, "3.0T")])
 def test_human_bytes(n, want):
     assert A.human_bytes(n) == want
+
+
+def test_in_window_wraps_midnight():
+    assert A.in_window("23:00", "23:00", "06:00")
+    assert A.in_window("02:30", "23:00", "06:00")
+    assert not A.in_window("06:00", "23:00", "06:00")
+    assert not A.in_window("12:00", "23:00", "06:00")
+    assert A.in_window("12:00", "08:00", "18:00")
+    assert not A.in_window("18:00", "08:00", "18:00")
+    assert not A.in_window("12:00", "12:00", "12:00")  # empty window
+
+
+class FakeDeck:
+    def __init__(self):
+        self.brightness = None
+
+    def set_brightness(self, b):
+        self.brightness = b
+
+
+@pytest.mark.parametrize("hhmm, idle_for, want", [
+    ("12:00", 10_000, 75),  # day, idle_dim_seconds 0: always on
+    ("23:30", 10, 75),      # night, just pressed a key
+    ("23:30", 301, 0),      # night, idle past wake_seconds
+    ("05:59", 301, 0),
+    ("06:00", 301, 75),     # window ended
+])
+def test_night_window_brightness(clock, monkeypatch, hhmm, idle_for, want):
+    monkeypatch.setattr(A.time, "strftime", lambda fmt: hhmm)
+    agent = A.Agent.__new__(A.Agent)  # skip __init__: no Proxmox or deck needed
+    agent.cfg = {"brightness": 75, "idle_dim_seconds": 0,
+                 "night": {"start": "23:00", "end": "06:00", "brightness": 0, "wake_seconds": 300}}
+    agent.last_activity = clock.now - idle_for
+    agent._applied_brightness = None
+    deck = FakeDeck()
+    agent.apply_idle_brightness(deck)
+    assert deck.brightness == want

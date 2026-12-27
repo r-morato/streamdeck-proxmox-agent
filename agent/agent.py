@@ -28,6 +28,12 @@ log = logging.getLogger("streamdeck-agent")
 
 CONFIG_PATH = Path(os.environ.get("STREAMDECK_AGENT_CONFIG", "/etc/streamdeck-agent/config.yaml"))
 
+
+def in_window(now, start, end):
+    """True if "HH:MM" `now` is in [start, end); the window may wrap midnight (23:00-06:00).
+    start == end is an empty window."""
+    return start <= now < end if start <= end else now >= start or now < end
+
 FONT_CANDIDATES = [
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
     Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
@@ -625,15 +631,21 @@ class Agent:
 
     def apply_idle_brightness(self, deck):
         idle_after = self.cfg.get("idle_dim_seconds", 0)
+        idle_brightness = self.cfg.get("idle_brightness", 0)
         active_brightness = self.cfg.get("brightness", 75)
+        night = self.cfg.get("night")
+        if night and in_window(time.strftime("%H:%M"), night["start"], night["end"]):
+            idle_after = night.get("wake_seconds", 300)
+            idle_brightness = night.get("brightness", 0)
         if idle_after and idle_after > 0:
             idle_for = time.time() - self.last_activity
-            target = self.cfg.get("idle_brightness", 0) if idle_for > idle_after else active_brightness
+            target = idle_brightness if idle_for > idle_after else active_brightness
         else:
             target = active_brightness
         if target != self._applied_brightness:
             deck.set_brightness(target)
             self._applied_brightness = target
+            log.info("brightness -> %s", target)
 
     def draw_page(self, deck):
         page_size = max(len(self.tile_keys), 1)
